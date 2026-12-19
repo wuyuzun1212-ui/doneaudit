@@ -1,0 +1,1 @@
+{"checks":[{"cmd":"python3 -m pytest -q","name":"tests","type":"command"},{"min_bytes":50,"path":"CHANGELOG.md","type":"file"},{"path":"CHANGELOG.md","pattern":"login","type":"grep"},{"paths":["src/auth.py"],"type":"diff"}],"claim":"Fixed the login bug, all tests pass, updated CHANGELOG.md"}

@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "doneaudit"
+version = "0.1.0"
+description = "AI said 'done'? Verify it against hard evidence: re-run tests, check files, check the diff."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+doneaudit = "doneaudit.cli:main"
+
+[tool.setuptools]
+packages = ["doneaudit"]
