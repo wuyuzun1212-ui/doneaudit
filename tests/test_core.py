@@ -66,3 +66,29 @@ class TestAudit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestClearChineseReport(unittest.TestCase):
+    def test_headline_says_not_all_done_and_what(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            (cwd / "ok.txt").write_text("hi")
+            spec = {"claim": "都做完了", "checks": [
+                {"type": "file", "path": "ok.txt"},
+                {"type": "file", "path": "REPORT.md"}]}
+            report = audit(spec, cwd)
+            self.assertIn("没有全部完成", report.headline())
+            self.assertIn("REPORT.md", report.headline())
+            text = report.render()
+            self.assertIn("已完成：", text)
+            self.assertIn("没完成：", text)
+            self.assertIn("文件不存在", text)
+            self.assertIn("下一步", text)
+
+    def test_headline_all_done(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            (cwd / "ok.txt").write_text("hi")
+            report = audit({"claim": "x", "checks": [
+                {"type": "file", "path": "ok.txt"}]}, cwd)
+            self.assertIn("全部完成（1/1", report.headline())

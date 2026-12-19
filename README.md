@@ -58,3 +58,41 @@ if it can't be proven, DoneAudit says so instead of guessing.
 - [ ] Post-turn hooks for popular agent CLIs
 
 MIT. Zero dependencies, Python ≥ 3.10.
+
+## 自动反馈（打开就监听，AI 一给结果就告知）
+
+用户要的是明确反馈：是否全部完成、没完成什么。不用手动跑：
+
+```bash
+doneaudit watch --cwd /path/to/project
+# 监听 .doneaudit/claim.json；AI 写入/更新后立刻自动检查，
+# 打印中文报告、写 DONEAUDIT_REPORT.md、发桌面通知。
+```
+
+报告长这样：
+
+```
+【DoneAudit 检查结果】
+❌ 没有全部完成：2/3 项没完成（文件 REPORT.md、代码改动 app.py），已完成 1 项
+AI 声称：修好了 bug，测试全过，还写了 REPORT.md
+
+已完成：
+  ✅ 测试 — 命令 ... 成功（exit 0）
+没完成：
+  ❌ 文件 REPORT.md — 文件不存在
+  ❌ 代码改动 app.py — 没找到预期改动 'return a \+ b'
+
+结论：没有全部完成（LIED）
+下一步：让 AI 把上面「没完成」的项目做完，再重新检查。
+```
+
+## macOS App
+
+```bash
+./macos/build-app.sh ~/Applications
+open ~/Applications/DoneAudit.app
+```
+
+界面大字显示 ✅ 全部完成 / ❌ 没有全部完成，下面分「已完成 / 没完成 /
+无法确认」三栏；自动监听项目 `.doneaudit/claim.json`，AI 一给结果界面
+自动刷新并发系统通知。含「演示抓假」按钮。

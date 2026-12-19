@@ -41,13 +41,58 @@ class Report:
             ],
         }
 
+    @property
+    def passed(self) -> list[CheckResult]:
+        return [r for r in self.results if r.status == "pass"]
+
+    @property
+    def failed(self) -> list[CheckResult]:
+        return [r for r in self.results if r.status == "fail"]
+
+    @property
+    def unknown(self) -> list[CheckResult]:
+        return [r for r in self.results if r.status == "unverifiable"]
+
+    def headline(self) -> str:
+        """One clear sentence a user can act on without reading the details."""
+        total = len(self.results)
+        if self.verdict == "DONE":
+            return f"✅ 全部完成（{len(self.passed)}/{total} 项检查通过）"
+        if self.verdict == "LIED":
+            names = "、".join(r.name for r in self.failed)
+            return (
+                f"❌ 没有全部完成：{len(self.failed)}/{total} 项没完成"
+                f"（{names}），已完成 {len(self.passed)} 项"
+            )
+        return (
+            f"❓ 还不能确认是否完成：{len(self.unknown)}/{total} 项证据不足，"
+            f"已完成 {len(self.passed)} 项"
+        )
+
     def render(self) -> str:
-        icon = {"pass": "✅", "fail": "❌", "unverifiable": "❓"}
-        lines = [f'Claim: "{self.claim}"', ""]
-        for r in self.results:
-            lines.append(f"{icon[r.status]} {r.name}: {r.evidence}")
-        verdict_cn = {"DONE": "真做完", "LIED": "撒谎", "UNVERIFIABLE": "证据不足"}
-        lines += ["", f"Verdict: {self.verdict}（{verdict_cn[self.verdict]}）"]
+        lines = [
+            "【DoneAudit 检查结果】",
+            self.headline(),
+            f"AI 声称：{self.claim}",
+            "",
+        ]
+        if self.passed:
+            lines.append("已完成：")
+            lines += [f"  ✅ {r.name} — {r.evidence}" for r in self.passed]
+        if self.failed:
+            lines.append("没完成：")
+            lines += [f"  ❌ {r.name} — {r.evidence}" for r in self.failed]
+        if self.unknown:
+            lines.append("无法确认：")
+            lines += [f"  ❓ {r.name} — {r.evidence}" for r in self.unknown]
+        if not self.results:
+            lines.append("没完成：没有可检查的项目，AI 没有给出可验证的完成证据。")
+        verdict_cn = {"DONE": "全部完成", "LIED": "没有全部完成", "UNVERIFIABLE": "证据不足"}
+        lines += ["", f"结论：{verdict_cn[self.verdict]}（{self.verdict}）"]
+        if self.failed:
+            lines.append("下一步：让 AI 把上面「没完成」的项目做完，再重新检查。")
+        elif self.unknown or not self.results:
+            lines.append("下一步：让 AI 补上可验证的证据（测试命令、文件或改动），再重新检查。")
         return "\n".join(lines)
 
 
@@ -62,32 +107,32 @@ def check_command(name: str, cmd: str, cwd: Path, timeout: int = 120) -> CheckRe
     try:
         p = _run(cmd, cwd, timeout)
     except subprocess.TimeoutExpired:
-        return CheckResult(name, "fail", f"`{cmd}` timed out after {timeout}s")
+        return CheckResult(name, "fail", f"命令 `{cmd}` 超时（{timeout} 秒没跑完）")
     tail = (p.stdout + p.stderr).strip().splitlines()
-    last = tail[-1][:160] if tail else "(no output)"
+    last = tail[-1][:160] if tail else "（没有输出）"
     if p.returncode == 0:
-        return CheckResult(name, "pass", f"`{cmd}` exit 0 — {last}")
-    return CheckResult(name, "fail", f"`{cmd}` exit {p.returncode} — {last}")
+        return CheckResult(name, "pass", f"命令 `{cmd}` 成功（exit 0）— {last}")
+    return CheckResult(name, "fail", f"命令 `{cmd}` 失败（exit {p.returncode}）— {last}")
 
 
 def check_file(path: str, cwd: Path, min_bytes: int = 1) -> CheckResult:
     p = cwd / path
     if not p.exists():
-        return CheckResult(f"file {path}", "fail", "does not exist")
+        return CheckResult(f"文件 {path}", "fail", "文件不存在")
     size = p.stat().st_size
     if size < min_bytes:
-        return CheckResult(f"file {path}", "fail", f"exists but only {size} bytes")
-    return CheckResult(f"file {path}", "pass", f"exists, {size} bytes")
+        return CheckResult(f"文件 {path}", "fail", f"文件存在但只有 {size} 字节，等于空文件")
+    return CheckResult(f"文件 {path}", "pass", f"文件存在，{size} 字节")
 
 
 def check_grep(pattern: str, path: str, cwd: Path) -> CheckResult:
     p = cwd / path
     if not p.exists():
-        return CheckResult(f"grep {pattern!r} in {path}", "fail", "file does not exist")
+        return CheckResult(f"代码改动 {path}", "fail", "文件不存在")
     text = p.read_text(errors="replace")
     if re.search(pattern, text):
-        return CheckResult(f"grep {pattern!r} in {path}", "pass", "pattern found")
-    return CheckResult(f"grep {pattern!r} in {path}", "fail", "pattern not found")
+        return CheckResult(f"代码改动 {path}", "pass", f"已找到预期改动 {pattern!r}")
+    return CheckResult(f"代码改动 {path}", "fail", f"没找到预期改动 {pattern!r}")
 
 
 def check_diff(cwd: Path, paths: list[str] | None = None) -> CheckResult:
@@ -95,20 +140,20 @@ def check_diff(cwd: Path, paths: list[str] | None = None) -> CheckResult:
     try:
         p = _run("git status --porcelain", cwd, timeout=30)
     except subprocess.TimeoutExpired:
-        return CheckResult("git diff", "unverifiable", "git status timed out")
+        return CheckResult("代码改动（git）", "unverifiable", "git 检查超时")
     if p.returncode != 0:
-        return CheckResult("git diff", "unverifiable", "not a git repository")
+        return CheckResult("代码改动（git）", "unverifiable", "这里不是 git 仓库，没法核对改动")
     changed = [ln[3:] for ln in p.stdout.splitlines() if ln.strip()]
     if paths:
         missing = [x for x in paths if not any(c.endswith(x) for c in changed)]
         if missing:
             return CheckResult(
-                "git diff", "fail", f"no changes in: {', '.join(missing)}"
+                "代码改动（git）", "fail", f"这些文件没有任何改动：{', '.join(missing)}"
             )
-        return CheckResult("git diff", "pass", f"changed: {', '.join(paths)}")
+        return CheckResult("代码改动（git）", "pass", f"已改动：{', '.join(paths)}")
     if not changed:
-        return CheckResult("git diff", "fail", "working tree clean — nothing changed")
-    return CheckResult("git diff", "pass", f"{len(changed)} file(s) changed")
+        return CheckResult("代码改动（git）", "fail", "工作区干净，什么都没改")
+    return CheckResult("代码改动（git）", "pass", f"共改动 {len(changed)} 个文件")
 
 
 def audit(spec: dict, cwd: Path) -> Report:
@@ -134,7 +179,7 @@ def audit(spec: dict, cwd: Path) -> Report:
             report.results.append(check_diff(cwd, check.get("paths")))
         else:
             report.results.append(
-                CheckResult(str(kind), "unverifiable", "unknown check type")
+                CheckResult(str(kind), "unverifiable", "不认识这种检查，没法确认")
             )
     return report
 
