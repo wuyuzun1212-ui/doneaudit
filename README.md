@@ -93,9 +93,9 @@ AI 声称：修好了 bug，测试全过，还写了 REPORT.md
 open ~/Applications/DoneAudit.app
 ```
 
-界面大字显示 ✅ 全部完成 / ❌ 没有全部完成，下面分「已完成 / 没完成 /
-无法确认」三栏；自动监听项目 `.doneaudit/claim.json`，AI 一给结果界面
-自动刷新并发系统通知。含「演示抓假」按钮。
+界面只有 AI 监听列表：打开总开关，只记录开启后给 AI 的新任务
+（历史对话不载入），新任务挂在对应 AI 下面并自动判定做到没，
+发系统通知。没有演示区、没有项目检查区。
 
 ## Listen to every AI on your desktop (master switch)
 

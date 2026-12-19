@@ -16,8 +16,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>DoneAudit</string>
   <key>CFBundleDisplayName</key><string>DoneAudit</string>
   <key>CFBundleIdentifier</key><string>app.doneaudit.mac</string>
-  <key>CFBundleVersion</key><string>0.5.0</string>
-  <key>CFBundleShortVersionString</key><string>0.5.0</string>
+  <key>CFBundleVersion</key><string>0.5.1</string>
+  <key>CFBundleShortVersionString</key><string>0.5.1</string>
   <key>CFBundleExecutable</key><string>DoneAudit</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
