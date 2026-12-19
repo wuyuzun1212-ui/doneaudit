@@ -72,9 +72,14 @@ REGISTRY: list[AgentSpec] = [
     AgentSpec("hermes", "Hermes", "编程 Agent",
               ["Hermes.app"],
               [".hermes/sessions/**/*.jsonl", ".hermes/**/*.jsonl"]),
+    # Muse chat lives in the cloud: the Mac app keeps no local transcript,
+    # and ~/.muse-hud/inbox.jsonl only carries HUD messages from other AIs,
+    # never the user's tasks to Muse. Jarvis therefore syncs each new
+    # Muse task (instruction + output, {role, content} jsonl) into
+    # ~/.doneaudit/muse-tasks.jsonl, which is what we listen to here.
     AgentSpec("muse", "Muse", "通用助手",
               ["Muse.app"],
-              [".muse-hud/inbox.jsonl"]),
+              [".doneaudit/muse-tasks.jsonl"]),
 ]
 
 

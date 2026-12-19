@@ -89,3 +89,21 @@ def test_reset_clears_old_records_and_backfill_never_shown(tmp_path, monkeypatch
     assert agents.recent_records() == []  # old backfilled history hidden
     agents.reset_listening()
     assert agents.RECORDS_FILE.read_text() == ""
+
+
+def test_muse_bridge_file_new_tasks_recorded(tmp_path, monkeypatch):
+    # Muse chat is cloud-only; Jarvis syncs tasks into the bridge file.
+    _setup(tmp_path, monkeypatch)
+    agents.reset_listening()  # switch ON, no bridge file yet
+    bridge = tmp_path / ".doneaudit" / "muse-tasks.jsonl"
+    bridge.parent.mkdir(parents=True, exist_ok=True)
+    bridge.write_text(
+        json.dumps({"role": "user", "content": "把演示删了"}, ensure_ascii=False) + "\n"
+        + json.dumps({"role": "assistant", "content": "演示删了，已推送"},
+                     ensure_ascii=False) + "\n")
+    recs = agents.listen_once()
+    assert len(recs) == 1
+    assert recs[0]["agent_key"] == "muse" and recs[0]["agent"] == "Muse"
+    assert recs[0]["instruction"] == "把演示删了"
+    assert recs[0]["verdict"] == "CLAIMED"
+    assert agents.listen_once() == []  # no duplicate on next poll
