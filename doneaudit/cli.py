@@ -130,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     p_listen.add_argument("--only", default="", help="只监听这些 key，逗号分隔")
     p_rec = sub.add_parser("records", help="看已记录的指令产出（按 AI 分组）")
     p_rec.add_argument("--json", action="store_true")
-    p_rec.add_argument("--limit", type=int, default=50)
+    p_rec.add_argument("--limit", type=int, default=200)
     args = parser.parse_args(argv)
 
     if args.cmd == "agents":
@@ -166,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.json:
                 print(json.dumps({"new": new,
                                   "agents": agents_mod.scan(),
-                                  "records": agents_mod.recent_records(50)},
+                                  "records": agents_mod.recent_records(200)},
                                  ensure_ascii=False))
             else:
                 for r in new:
@@ -176,7 +176,6 @@ def main(argv: list[str] | None = None) -> int:
         print("DoneAudit 总开关已打开，监听："
               + "、".join(a["name"] for a in found)
               + "。AI 一产出就自动记录+检查+通知。Ctrl-C 关闭。", flush=True)
-        agents_mod.listen_once(enabled, baseline_only=True)
         try:
             while True:
                 for r in agents_mod.listen_once(enabled):
@@ -184,7 +183,8 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"指令：{r['instruction'][:200]}")
                     print(f"产出：{r['output'][:400]}")
                     print(r["headline"], flush=True)
-                    notify(f"DoneAudit · {r['agent']}", r["headline"])
+                    if not r.get("backfill"):
+                        notify(f"DoneAudit · {r['agent']}", r["headline"])
                 time.sleep(args.interval)
         except KeyboardInterrupt:
             print("\nDoneAudit 监听已关闭。")

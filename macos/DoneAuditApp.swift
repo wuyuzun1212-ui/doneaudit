@@ -79,8 +79,11 @@ final class AuditModel: ObservableObject {
         process.environment = env
         let pipe = Pipe(); process.standardOutput = pipe; process.standardError = pipe
         guard (try? process.run()) != nil else { return nil }
+        // read BEFORE waiting: records JSON can exceed the pipe buffer,
+        // waiting first deadlocks (child blocks writing, parent blocks waiting)
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        return pipe.fileHandleForReading.readDataToEndOfFile()
+        return data
     }
     func scanAgents() {
         guard let data = runPython(["agents", "--json"]),
@@ -124,7 +127,7 @@ final class AuditModel: ObservableObject {
                 headline: $0["headline"] as? String ?? "",
                 verdict: $0["verdict"] as? String ?? "") }
         }
-        for r in (obj["new"] as? [[String: Any]] ?? []) {
+        for r in (obj["new"] as? [[String: Any]] ?? []) where !(r["backfill"] as? Bool ?? false) {
             notify("\(r["agent"] as? String ?? "AI")：\(r["headline"] as? String ?? "")")
         }
     }
@@ -300,7 +303,7 @@ struct ContentView: View {
             }
             if !model.records.isEmpty {
                 Divider()
-                Text("每条指令的产出记录").font(.headline)
+                Text("每条对话记录（到底有没有做到）").font(.headline)
                 ForEach(model.records) { r in
                     VStack(alignment: .leading, spacing: 2) {
                         Text("[\(r.time)] \(r.category) · \(r.agent)  \(r.headline)")

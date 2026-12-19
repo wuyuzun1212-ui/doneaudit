@@ -10,6 +10,7 @@ Only local session files are read. No account login, no network.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -123,7 +124,7 @@ def _text_of(content) -> str:
     return ""
 
 
-def parse_turns(path: Path, tail_bytes: int = 512_000) -> list[dict]:
+def parse_turns(path: Path, tail_bytes: int = 8_000_000) -> list[dict]:
     """Best-effort generic jsonl parse: Codex rollout / Claude Code / generic.
 
     Returns [{instruction, output}] pairs in order.
@@ -156,13 +157,20 @@ def parse_turns(path: Path, tail_bytes: int = 512_000) -> list[dict]:
             pending_user = text
             turns.append({"instruction": text, "output": ""})
         elif role == "assistant" and turns:
-            turns[-1]["output"] = text  # keep the final assistant text of the turn
+            # keep every assistant segment of the turn, not just the last
+            prev = turns[-1]["output"]
+            turns[-1]["output"] = (prev + "\n" + text).strip() if prev else text
     return [t for t in turns if t["instruction"] or t["output"]]
 
 
 def _role_text(obj: dict) -> tuple[str, str]:
     if not isinstance(obj, dict):
         return "", ""
+    # Antigravity: {source: USER_EXPLICIT|MODEL|SYSTEM, type, content}
+    src = obj.get("source")
+    if src in ("USER_EXPLICIT", "MODEL") and isinstance(obj.get("content"), str):
+        return ("user" if src == "USER_EXPLICIT" else "assistant",
+                obj["content"].strip())
     payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else obj
     # Codex rollout: {type: response_item, payload:{type:message, role, content}}
     # Claude Code:   {type: user|assistant, message:{role, content}}
@@ -184,32 +192,62 @@ def _role_text(obj: dict) -> tuple[str, str]:
 
 # ---------- auto-check one turn's output ----------
 
-_PATH_RE = re.compile(r"(?:~|/[\w.\-]+|[\w.\-]+/)[\w.\-/]*\.[A-Za-z0-9]{1,8}\b")
-_DONE_RE = re.compile(r"(已完成|完成了|搞定|done|completed|finished|✅)", re.I)
+_PATH_RE = re.compile(
+    r"(?:~/[\w.\-/]+|/[\w.\-]+(?:/[\w.\-]+)+|[\w.\-]+(?:/[\w.\-]+)+)"
+    r"\.[A-Za-z0-9]{1,8}\b")
+_DONE_RE = re.compile(
+    r"(已完成|完成了|全部完成|搞定|已提交|已推送|已发布|测试(全部)?通过|"
+    r"\bdone\b|\bcompleted\b|\bfinished\b|✅)", re.I)
+_FAIL_RE = re.compile(r"(失败|报错|无法完成|没能|未完成|\bfailed\b|\berror\b)", re.I)
+
+
+def _resolve(p: str) -> bool:
+    cand = Path(p).expanduser()
+    if cand.is_absolute():
+        return cand.exists()
+    # relative path: try HOME and common project roots
+    return any((base / cand).exists()
+               for base in (HOME, HOME / "Documents", HOME / "workspace"))
 
 
 def check_turn(turn: dict) -> dict:
-    """Hard-evidence check: claimed file paths must exist on disk."""
+    """到底有没有做到: hard-evidence verdict for one instruction->output turn.
+
+    DONE     claimed files all exist
+    PARTIAL  some claimed files exist, some missing
+    LIED     claimed done but claimed files missing / nothing exists
+    CLAIMED  says done, but no file evidence to verify
+    FAILED   output itself reports failure
+    ANSWERED replied, never claimed to finish a task
+    WAITING  no output yet
+    """
     output = turn.get("output", "")
-    claimed = sorted(set(_PATH_RE.findall(output)))[:10]
-    verified, missing = [], []
-    for p in claimed:
-        cand = Path(p).expanduser()
-        if cand.is_absolute() and cand.exists():
-            verified.append(p)
-        elif cand.is_absolute():
-            missing.append(p)
-    if missing:
-        verdict, headline = "LIED", f"❌ 没全部完成：声称的 {len(missing)} 个文件不存在"
+    claimed = sorted(set(_PATH_RE.findall(output)))[:20]
+    # drop urls / version-like fragments that are not local paths
+    claimed = [c for c in claimed if "://" not in c and not c.startswith("www.")]
+    verified = [p for p in claimed if _resolve(p)]
+    missing = [p for p in claimed if p not in verified]
+    claims_done = bool(_DONE_RE.search(output))
+    if not output:
+        verdict, headline = "WAITING", "⏳ 还没做到：指令已发出，AI 还没产出"
+    elif missing and verified:
+        verdict = "PARTIAL"
+        headline = (f"⚠️ 只做到一部分：{len(verified)} 个文件已核实，"
+                    f"{len(missing)} 个声称的文件不存在")
+    elif missing:
+        verdict = "LIED" if claims_done else "PARTIAL"
+        headline = f"❌ 没做到：声称的 {len(missing)} 个文件不存在"
     elif verified:
-        verdict, headline = "DONE", f"✅ 有实证产出：{len(verified)} 个文件已核实存在"
-    elif output:
-        verdict, headline = "UNVERIFIABLE", "❓ 已记录产出，但没有可自动核实的证据"
+        verdict, headline = "DONE", f"✅ 真做到了：{len(verified)} 个产出文件已核实存在"
+    elif _FAIL_RE.search(output) and not claims_done:
+        verdict, headline = "FAILED", "❌ 没做到：AI 自己报告失败/报错"
+    elif claims_done:
+        verdict, headline = "CLAIMED", "⚠️ 声称完成了，但没有可核实的产出证据"
     else:
-        verdict, headline = "WAITING", "⏳ 指令已发出，AI 还没产出"
+        verdict, headline = "ANSWERED", "💬 已回复（没有声称完成具体任务）"
     return {"verdict": verdict, "headline": headline,
             "verified_files": verified, "missing_files": missing,
-            "claims_done": bool(_DONE_RE.search(output))}
+            "claims_done": claims_done}
 
 
 # ---------- listen: detect new turns since last poll ----------
@@ -226,41 +264,60 @@ def _save_state(state: dict) -> None:
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False))
 
 
-def listen_once(enabled: set[str] | None = None, *, baseline_only: bool = False) -> list[dict]:
-    """One poll. Returns new records (instruction -> output -> check).
+def _turn_id(spec_key: str, path: Path, idx: int, instruction: str) -> str:
+    raw = f"{spec_key}|{path}|{idx}|{instruction[:200]}"
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
-    First sight of a file only sets the baseline, so turning the switch
-    on does not flood history; only new turns after that are recorded.
+
+def listen_once(enabled: set[str] | None = None, *, baseline_only: bool = False) -> list[dict]:
+    """One poll. EVERY dialogue turn is recorded and completion-checked.
+
+    First time a session file is seen, all its existing turns are
+    backfilled (marked backfill=True so callers do not notify for
+    history). After that, every new turn — and every turn whose
+    output changed (streaming / late reply) — is recorded again
+    under the same id; recent_records keeps only the latest version.
     """
     state = _load_state()
+    if "files" not in state:  # migrate v1 flat {path: sig}
+        state = {"files": state, "seen": {}}
+    files_state: dict = state.setdefault("files", {})
+    seen: dict = state.setdefault("seen", {})
     new_records: list[dict] = []
     for spec in REGISTRY:
         if enabled is not None and spec.key not in enabled:
             continue
-        for path in session_files(spec)[:30]:
+        for path in session_files(spec):
             key = str(path)
             try:
                 sig = [path.stat().st_mtime, path.stat().st_size]
             except OSError:
                 continue
-            old = state.get(key)
-            state[key] = sig
-            if old is None or baseline_only or sig == old:
+            old = files_state.get(key)
+            if old == sig and not baseline_only:
                 continue
-            turns = parse_turns(path)
-            if not turns:
+            files_state[key] = sig
+            if baseline_only:
                 continue
-            turn = turns[-1]
-            rec = {
-                "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "agent": spec.name, "agent_key": spec.key,
-                "category": spec.category,
-                "session": path.name,
-                "instruction": turn["instruction"][:300],
-                "output": turn["output"][:1000],
-                **check_turn(turn),
-            }
-            new_records.append(rec)
+            backfill = old is None
+            for idx, turn in enumerate(parse_turns(path)):
+                tid = _turn_id(spec.key, path, idx, turn["instruction"])
+                out_hash = hashlib.sha256(
+                    turn["output"].encode()).hexdigest()[:16]
+                if seen.get(tid) == out_hash:
+                    continue
+                seen[tid] = out_hash
+                new_records.append({
+                    "id": tid,
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "agent": spec.name, "agent_key": spec.key,
+                    "category": spec.category,
+                    "session": path.name, "turn_index": idx,
+                    "instruction": turn["instruction"][:500],
+                    "output": turn["output"][:2000],
+                    "backfill": backfill,
+                    **check_turn(turn),
+                })
     _save_state(state)
     if new_records:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -270,15 +327,21 @@ def listen_once(enabled: set[str] | None = None, *, baseline_only: bool = False)
     return new_records
 
 
-def recent_records(limit: int = 50) -> list[dict]:
+def recent_records(limit: int = 200) -> list[dict]:
+    """Latest version of every recorded turn, newest first."""
     try:
-        lines = RECORDS_FILE.read_text(encoding="utf-8").splitlines()[-limit:]
+        lines = RECORDS_FILE.read_text(encoding="utf-8").splitlines()[-20000:]
     except OSError:
         return []
-    out = []
+    by_id: dict[str, dict] = {}
+    order: list[str] = []
     for line in lines:
         try:
-            out.append(json.loads(line))
+            rec = json.loads(line)
         except json.JSONDecodeError:
             continue
-    return list(reversed(out))
+        rid = rec.get("id") or hashlib.sha256(line.encode()).hexdigest()[:16]
+        if rid not in by_id:
+            order.append(rid)
+        by_id[rid] = rec
+    return [by_id[r] for r in reversed(order)][:limit]
