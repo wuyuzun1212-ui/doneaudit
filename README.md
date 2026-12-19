@@ -96,3 +96,25 @@ open ~/Applications/DoneAudit.app
 界面大字显示 ✅ 全部完成 / ❌ 没有全部完成，下面分「已完成 / 没完成 /
 无法确认」三栏；自动监听项目 `.doneaudit/claim.json`，AI 一给结果界面
 自动刷新并发系统通知。含「演示抓假」按钮。
+
+## Listen to every AI on your desktop (master switch)
+
+Open the macOS App and flip **监听所有 AI** on. DoneAudit scans the
+desktop for mainstream AI tools — Codex, Claude Code, WorkBuddy,
+Cursor, Windsurf, Trae, Antigravity, Gemini CLI, Copilot, 豆包,
+Hermes, Muse — grouped by category （编程 Agent / IDE 内置 AI /
+通用助手）, each with its own toggle.
+
+While the switch is on, every instruction -> output turn from those
+AIs is recorded automatically (local session logs only, no login, no
+network), auto-checked against hard evidence (files the AI claims to
+have produced must exist on disk), and pushed to you as a clear
+verdict: ✅ 有实证产出 / ❌ 没全部完成（什么不存在） / ❓ 无法自动确认.
+
+CLI equivalents:
+
+```bash
+doneaudit agents     # scan desktop AIs by category
+doneaudit listen     # master switch in terminal
+doneaudit records    # recorded instruction -> output history
+```

@@ -15,6 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import agents as agents_mod
 from .core import Report, audit, load_spec
 
 EXIT = {"DONE": 0, "LIED": 1, "UNVERIFIABLE": 2}
@@ -119,7 +120,75 @@ def main(argv: list[str] | None = None) -> int:
     p_watch.add_argument("--max-runs", type=int, default=0,
                          help="检查 N 次后退出（测试用，0=一直监听）")
     sub.add_parser("demo", help="看一个假 AI 被当场抓包")
+    p_agents = sub.add_parser("agents", help="扫描桌面上有哪些主流 AI（按类别）")
+    p_agents.add_argument("--json", action="store_true")
+    p_listen = sub.add_parser(
+        "listen", help="总开关：监听所有 AI，每条指令产出自动记录+检查+通知")
+    p_listen.add_argument("--once", action="store_true", help="只轮询一次（App 用）")
+    p_listen.add_argument("--json", action="store_true")
+    p_listen.add_argument("--interval", type=float, default=5.0)
+    p_listen.add_argument("--only", default="", help="只监听这些 key，逗号分隔")
+    p_rec = sub.add_parser("records", help="看已记录的指令产出（按 AI 分组）")
+    p_rec.add_argument("--json", action="store_true")
+    p_rec.add_argument("--limit", type=int, default=50)
     args = parser.parse_args(argv)
+
+    if args.cmd == "agents":
+        found = agents_mod.scan()
+        if args.json:
+            print(json.dumps(found, ensure_ascii=False, indent=2))
+        else:
+            cur = None
+            for a in found:
+                if a["category"] != cur:
+                    cur = a["category"]
+                    print(f"\n【{cur}】")
+                print(f"  {a['name']}：会话文件 {a['session_files']} 个"
+                      + (f"，最近 {a['latest']}" if a["latest"] else ""))
+            if not found:
+                print("没扫描到主流 AI。")
+        return 0
+    if args.cmd == "records":
+        recs = agents_mod.recent_records(args.limit)
+        if args.json:
+            print(json.dumps(recs, ensure_ascii=False, indent=2))
+        else:
+            for r in recs:
+                print(f"[{r['time']}] {r['category']} · {r['agent']} {r['headline']}")
+                print(f"  指令：{r['instruction'][:120]}")
+                print(f"  产出：{r['output'][:200]}")
+        return 0
+    if args.cmd == "listen":
+        enabled = ({k.strip() for k in args.only.split(",") if k.strip()}
+                   or None)
+        if args.once:
+            new = agents_mod.listen_once(enabled)
+            if args.json:
+                print(json.dumps({"new": new,
+                                  "agents": agents_mod.scan(),
+                                  "records": agents_mod.recent_records(50)},
+                                 ensure_ascii=False))
+            else:
+                for r in new:
+                    print(f"{r['agent']} {r['headline']}")
+            return 0
+        found = agents_mod.scan()
+        print("DoneAudit 总开关已打开，监听："
+              + "、".join(a["name"] for a in found)
+              + "。AI 一产出就自动记录+检查+通知。Ctrl-C 关闭。", flush=True)
+        agents_mod.listen_once(enabled, baseline_only=True)
+        try:
+            while True:
+                for r in agents_mod.listen_once(enabled):
+                    print(f"\n[{r['time']}] {r['category']} · {r['agent']}")
+                    print(f"指令：{r['instruction'][:200]}")
+                    print(f"产出：{r['output'][:400]}")
+                    print(r["headline"], flush=True)
+                    notify(f"DoneAudit · {r['agent']}", r["headline"])
+                time.sleep(args.interval)
+        except KeyboardInterrupt:
+            print("\nDoneAudit 监听已关闭。")
+            return 0
 
     if args.cmd == "demo":
         return _demo()
