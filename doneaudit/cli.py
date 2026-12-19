@@ -123,8 +123,12 @@ def main(argv: list[str] | None = None) -> int:
     p_agents = sub.add_parser("agents", help="扫描桌面上有哪些主流 AI（按类别）")
     p_agents.add_argument("--json", action="store_true")
     p_listen = sub.add_parser(
-        "listen", help="总开关：监听所有 AI，每条指令产出自动记录+检查+通知")
+        "listen", help="总开关：只记录开启后给 AI 的新任务，自动检查+通知，不载入历史")
     p_listen.add_argument("--once", action="store_true", help="只轮询一次（App 用）")
+    p_listen.add_argument("--reset", action="store_true",
+                          help="开关刚打开：清旧记录、已有对话作历史基线（App 用）")
+    p_listen.add_argument("--baseline", action="store_true",
+                          help="App 重开：已有对话作历史基线，保留开启后的记录")
     p_listen.add_argument("--json", action="store_true")
     p_listen.add_argument("--interval", type=float, default=5.0)
     p_listen.add_argument("--only", default="", help="只监听这些 key，逗号分隔")
@@ -153,16 +157,26 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             print(json.dumps(recs, ensure_ascii=False, indent=2))
         else:
-            for r in recs:
-                print(f"[{r['time']}] {r['category']} · {r['agent']} {r['headline']}")
+            cur = None
+            for r in sorted(recs, key=lambda x: (x["category"], x["agent"],
+                                                 x["time"])):
+                if r["agent"] != cur:
+                    cur = r["agent"]
+                    print(f"\n【{r['category']} · {cur}】开启后的新任务")
+                print(f"[{r['time']}] {r['headline']}")
                 print(f"  指令：{r['instruction'][:120]}")
                 print(f"  产出：{r['output'][:200]}")
+            if not recs:
+                print("开启后暂无新任务（历史对话不载入）。")
         return 0
     if args.cmd == "listen":
         enabled = ({k.strip() for k in args.only.split(",") if k.strip()}
                    or None)
+        if args.reset:
+            agents_mod.reset_listening()
         if args.once:
-            new = agents_mod.listen_once(enabled)
+            new = agents_mod.listen_once(
+                enabled, baseline_only=args.baseline)
             if args.json:
                 print(json.dumps({"new": new,
                                   "agents": agents_mod.scan(),
@@ -172,10 +186,12 @@ def main(argv: list[str] | None = None) -> int:
                 for r in new:
                     print(f"{r['agent']} {r['headline']}")
             return 0
+        agents_mod.reset_listening()  # 开关打开：不载入历史，只记新任务
         found = agents_mod.scan()
         print("DoneAudit 总开关已打开，监听："
               + "、".join(a["name"] for a in found)
-              + "。AI 一产出就自动记录+检查+通知。Ctrl-C 关闭。", flush=True)
+              + "。只记录开启后的新任务，历史对话不载入。"
+                "AI 一产出就自动记录+检查+通知。Ctrl-C 关闭。", flush=True)
         try:
             while True:
                 for r in agents_mod.listen_once(enabled):
@@ -183,8 +199,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"指令：{r['instruction'][:200]}")
                     print(f"产出：{r['output'][:400]}")
                     print(r["headline"], flush=True)
-                    if not r.get("backfill"):
-                        notify(f"DoneAudit · {r['agent']}", r["headline"])
+                    notify(f"DoneAudit · {r['agent']}", r["headline"])
                 time.sleep(args.interval)
         except KeyboardInterrupt:
             print("\nDoneAudit 监听已关闭。")

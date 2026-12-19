@@ -1,9 +1,10 @@
 """Scan the desktop for mainstream AI tools and listen to their output.
 
-Master switch ON -> DoneAudit watches every detected AI's local session
-logs. Each time an AI finishes a turn (user instruction -> AI output),
-one record is appended, grouped by AI category, and auto-checked:
-files the AI claims to have produced are verified on disk; anything
+Master switch ON -> DoneAudit first baselines every existing dialogue
+and clears old records: history from before the switch was turned on
+is NEVER loaded or shown. Only NEW tasks given to an AI after that
+moment are recorded, listed under that AI, and auto-checked: files
+the AI claims to have produced are verified on disk; anything
 without hard evidence is honestly marked 无法自动确认, never guessed.
 
 Only local session files are read. No account login, no network.
@@ -269,24 +270,69 @@ def _turn_id(spec_key: str, path: Path, idx: int, instruction: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
-def listen_once(enabled: set[str] | None = None, *, baseline_only: bool = False) -> list[dict]:
-    """One poll. EVERY dialogue turn is recorded and completion-checked.
-
-    First time a session file is seen, all its existing turns are
-    backfilled (marked backfill=True so callers do not notify for
-    history). After that, every new turn — and every turn whose
-    output changed (streaming / late reply) — is recorded again
-    under the same id; recent_records keeps only the latest version.
-    """
-    state = _load_state()
-    if "files" not in state:  # migrate v1 flat {path: sig}
-        state = {"files": state, "seen": {}}
+def _baseline_pass(state: dict) -> None:
+    """Mark every dialogue that already exists as history: never recorded,
+    even if its output arrives later. The task was given before the
+    switch was turned on, so it does not count."""
     files_state: dict = state.setdefault("files", {})
     seen: dict = state.setdefault("seen", {})
+    baseline: set[str] = set(state.setdefault("baseline", []))
+    for spec in REGISTRY:
+        for path in session_files(spec):
+            try:
+                files_state[str(path)] = [path.stat().st_mtime,
+                                          path.stat().st_size]
+            except OSError:
+                continue
+            for idx, turn in enumerate(parse_turns(path)):
+                tid = _turn_id(spec.key, path, idx, turn["instruction"])
+                baseline.add(tid)
+                seen[tid] = hashlib.sha256(
+                    turn["output"].encode()).hexdigest()[:16]
+    state["baseline"] = sorted(baseline)
+
+
+def reset_listening() -> None:
+    """Master switch turned ON: clear old records, baseline all existing
+    dialogues. From now on only new tasks are recorded."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    RECORDS_FILE.write_text("", encoding="utf-8")
+    state: dict = {"files": {}, "seen": {}, "baseline": [],
+                   "enabled_at": time.time()}
+    _baseline_pass(state)
+    _save_state(state)
+
+
+def listen_once(enabled: set[str] | None = None, *,
+                baseline_only: bool = False) -> list[dict]:
+    """One poll. Only tasks given AFTER the switch was turned on are
+    recorded (under their AI) and completion-checked.
+
+    - No state yet / baseline_only: existing dialogues become history
+      baseline; nothing is recorded.
+    - A session file appearing after the baseline is a new session:
+      its tasks are new.
+    - A new instruction appended to a known session is a new task;
+      its later output updates the same record.
+    - Tasks given while an AI's own toggle is off are baselined too,
+      so turning that AI on later never loads its history.
+    """
+    state = _load_state()
+    if "enabled_at" not in state:
+        # first ever poll (or pre-v0.5 state full of backfilled history):
+        # start clean — history is not loaded, old records are cleared
+        reset_listening()
+        return []
+    if baseline_only:
+        _baseline_pass(state)
+        _save_state(state)
+        return []
+    files_state: dict = state.setdefault("files", {})
+    seen: dict = state.setdefault("seen", {})
+    baseline: set[str] = set(state.setdefault("baseline", []))
     new_records: list[dict] = []
     for spec in REGISTRY:
-        if enabled is not None and spec.key not in enabled:
-            continue
+        agent_on = enabled is None or spec.key in enabled
         for path in session_files(spec):
             key = str(path)
             try:
@@ -294,16 +340,20 @@ def listen_once(enabled: set[str] | None = None, *, baseline_only: bool = False)
             except OSError:
                 continue
             old = files_state.get(key)
-            if old == sig and not baseline_only:
+            if old == sig:
                 continue
             files_state[key] = sig
-            if baseline_only:
-                continue
-            backfill = old is None
             for idx, turn in enumerate(parse_turns(path)):
                 tid = _turn_id(spec.key, path, idx, turn["instruction"])
                 out_hash = hashlib.sha256(
                     turn["output"].encode()).hexdigest()[:16]
+                if tid in baseline:
+                    seen[tid] = out_hash
+                    continue
+                if not agent_on:
+                    baseline.add(tid)  # given while this AI was off: history
+                    seen[tid] = out_hash
+                    continue
                 if seen.get(tid) == out_hash:
                     continue
                 seen[tid] = out_hash
@@ -315,9 +365,10 @@ def listen_once(enabled: set[str] | None = None, *, baseline_only: bool = False)
                     "session": path.name, "turn_index": idx,
                     "instruction": turn["instruction"][:500],
                     "output": turn["output"][:2000],
-                    "backfill": backfill,
+                    "backfill": False,
                     **check_turn(turn),
                 })
+    state["baseline"] = sorted(baseline)
     _save_state(state)
     if new_records:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -328,7 +379,8 @@ def listen_once(enabled: set[str] | None = None, *, baseline_only: bool = False)
 
 
 def recent_records(limit: int = 200) -> list[dict]:
-    """Latest version of every recorded turn, newest first."""
+    """Latest version of every recorded NEW task, newest first.
+    Pre-v0.5 backfilled history records are never shown."""
     try:
         lines = RECORDS_FILE.read_text(encoding="utf-8").splitlines()[-20000:]
     except OSError:
@@ -340,6 +392,8 @@ def recent_records(limit: int = 200) -> list[dict]:
             rec = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if rec.get("backfill"):
+            continue  # history from before the switch: not loaded
         rid = rec.get("id") or hashlib.sha256(line.encode()).hexdigest()[:16]
         if rid not in by_id:
             order.append(rid)

@@ -27,45 +27,65 @@ def test_scan_finds_codex(tmp_path, monkeypatch):
     assert found[0]["category"] == "编程 Agent"
 
 
-def test_listen_records_new_turn_and_checks(tmp_path, monkeypatch):
+def test_history_not_loaded_only_new_tasks_recorded(tmp_path, monkeypatch):
     f = _setup(tmp_path, monkeypatch)
     real = tmp_path / "out.md"
     real.write_text("done")
-    f.write_text(_line("user", "写报告") + "\n")
-    first = agents.listen_once()  # every turn recorded, even waiting ones
+    # history before the switch: never recorded, even when output lands later
+    f.write_text(_line("user", "旧任务") + "\n")
+    agents.reset_listening()  # master switch ON
+    assert agents.listen_once() == []
+    assert agents.recent_records() == []
+    with f.open("a") as fh:
+        fh.write(_line("assistant", f"已完成 {real}") + "\n")
+    assert agents.listen_once() == []  # old task's late output: still history
+    # new task given after the switch: recorded under Codex, checked
+    with f.open("a") as fh:
+        fh.write(_line("user", "写报告") + "\n")
+    first = agents.listen_once()
     assert len(first) == 1 and first[0]["verdict"] == "WAITING"
+    assert first[0]["agent_key"] == "codex" and not first[0]["backfill"]
     with f.open("a") as fh:
         fh.write(_line("assistant",
                        f"已完成，报告在 {real}，还有 {tmp_path}/missing.md") + "\n")
     recs = agents.listen_once()
-    assert len(recs) == 1
-    r = recs[0]
-    assert r["agent"] == "Codex" and r["instruction"] == "写报告"
-    assert r["verdict"] == "PARTIAL" and r["missing_files"]
-    assert agents.recent_records()[0]["agent_key"] == "codex"
-    assert agents.listen_once() == []  # no change, no duplicate record
+    assert len(recs) == 1 and recs[0]["id"] == first[0]["id"]
+    assert recs[0]["instruction"] == "写报告"
+    assert recs[0]["verdict"] == "PARTIAL" and recs[0]["missing_files"]
+    assert len(agents.recent_records()) == 1
+    assert agents.listen_once() == []  # no change, no duplicate
 
 
-def test_every_turn_recorded_and_checked(tmp_path, monkeypatch):
+def test_new_session_file_after_switch_is_new_task(tmp_path, monkeypatch):
     f = _setup(tmp_path, monkeypatch)
-    real = tmp_path / "ok.md"; real.write_text("x")
-    f.write_text("\n".join([
-        _line("user", "写 ok.md"), _line("assistant", f"已完成 {real}"),
-        _line("user", "写 missing.md"),
-        _line("assistant", f"已完成 {tmp_path}/missing.md"),
-        _line("user", "聊聊天气"), _line("assistant", "今天下雨"),
-        _line("user", "做个事"), _line("assistant", "全部完成了"),
-        _line("user", "还没回的"),
-    ]) + "\n")
-    recs = agents.listen_once()  # first sight backfills EVERY turn
-    assert len(recs) == 5 and all(r["backfill"] for r in recs)
-    verdicts = [r["verdict"] for r in recs]
-    assert verdicts == ["DONE", "LIED", "ANSWERED", "CLAIMED", "WAITING"]
-    assert agents.listen_once() == []  # dedupe: no repeats
-    # late reply updates the same record, not a duplicate
-    with f.open("a") as fh:
-        fh.write(_line("assistant", f"已完成 {real}") + "\n")
-    upd = agents.listen_once()
-    assert len(upd) == 1 and upd[0]["verdict"] == "DONE"
-    assert upd[0]["id"] == recs[-1]["id"]
-    assert len(agents.recent_records()) == 5
+    f.write_text(_line("user", "旧会话") + "\n" + _line("assistant", "旧回复") + "\n")
+    agents.reset_listening()
+    # user opens a brand-new Codex conversation after turning the switch on
+    f2 = f.parent / "rollout-2.jsonl"
+    f2.write_text(_line("user", "新任务") + "\n" + _line("assistant", "全部完成了") + "\n")
+    recs = agents.listen_once()
+    assert len(recs) == 1
+    assert recs[0]["instruction"] == "新任务" and recs[0]["verdict"] == "CLAIMED"
+
+
+def test_task_while_agent_off_not_loaded_when_turned_on(tmp_path, monkeypatch):
+    f = _setup(tmp_path, monkeypatch)
+    f.write_text(_line("user", "旧的") + "\n")
+    agents.reset_listening()
+    with f.open("a") as fh:  # Codex toggle off while this task happens
+        fh.write(_line("user", "关着时的任务") + "\n")
+        fh.write(_line("assistant", "全部完成了") + "\n")
+    assert agents.listen_once(enabled=set()) == []
+    assert agents.listen_once() == []  # turning Codex on: no history load
+    assert agents.recent_records() == []
+
+
+def test_reset_clears_old_records_and_backfill_never_shown(tmp_path, monkeypatch):
+    f = _setup(tmp_path, monkeypatch)
+    f.write_text(_line("user", "hi") + "\n")
+    agents.STATE_DIR.mkdir(parents=True, exist_ok=True)
+    agents.RECORDS_FILE.write_text(
+        json.dumps({"id": "old", "backfill": True, "agent": "Codex"}) + "\n")
+    assert agents.recent_records() == []  # old backfilled history hidden
+    agents.reset_listening()
+    assert agents.RECORDS_FILE.read_text() == ""

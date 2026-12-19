@@ -105,16 +105,18 @@ Cursor, Windsurf, Trae, Antigravity, Gemini CLI, Copilot, 豆包,
 Hermes, Muse — grouped by category （编程 Agent / IDE 内置 AI /
 通用助手）, each with its own toggle.
 
-While the switch is on, every instruction -> output turn from those
-AIs is recorded automatically (local session logs only, no login, no
-network), auto-checked against hard evidence (files the AI claims to
-have produced must exist on disk), and pushed to you as a clear
-verdict: ✅ 有实证产出 / ❌ 没全部完成（什么不存在） / ❓ 无法自动确认.
+History is never loaded: flipping the switch on clears old records
+and baselines every existing dialogue. Only NEW tasks you give an AI
+after that moment are recorded — listed under that AI in the App
+(e.g. a new Codex task appears under Codex) — auto-checked against
+hard evidence (files the AI claims to have produced must exist on
+disk, local session logs only, no login, no network), and pushed to
+you as a clear verdict: ✅ 真做到了 / ❌ 没做到 / ❓ 无法自动确认.
 
 CLI equivalents:
 
 ```bash
 doneaudit agents     # scan desktop AIs by category
-doneaudit listen     # master switch in terminal
-doneaudit records    # recorded instruction -> output history
+doneaudit listen     # master switch in terminal (new tasks only)
+doneaudit records    # new tasks since switch-on, grouped by AI
 ```
